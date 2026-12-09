@@ -17,6 +17,7 @@ namespace JE.Tests;
 
 // Actual ASP.NET routing, authentication/authorization and MVC result execution;
 // Jellyfin services unrelated to public asset endpoints are deliberately absent.
+[Collection("Plugin singleton")]
 public class ApiRoutingTests
 {
     private sealed class AssetActivator(CoreFixture fixture) : IControllerActivator
@@ -64,6 +65,7 @@ public class ApiRoutingTests
     [InlineData("js/component-scripts.json", "application/json")]
     [InlineData("Configuration/jeAdmin.css", "text/css")]
     [InlineData("Configuration/jeAdmin.js", "application/javascript")]
+    [InlineData("Configuration/page.js", "application/javascript")]
     [InlineData("locales/de-DE.json", "application/json")]
     [InlineData("fonts/materialsymbolsrounded-subset.woff2", "font/woff2")]
     public async Task PublicAssetsRouteAndExecuteWithoutAuthentication(string route, string mime)
@@ -75,6 +77,21 @@ public class ApiRoutingTests
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal(mime, response.Content.Headers.ContentType!.MediaType);
         Assert.NotEmpty(await response.Content.ReadAsByteArrayAsync());
+    }
+
+    [Fact]
+    public async Task CacheKeyIsPublicAndNeverStored()
+    {
+        using var plugin = new ApiPluginFixture();
+        using var fixture = new CoreFixture();
+        using var server = Server(fixture);
+        using var client = server.CreateClient();
+        using var response = await client.GetAsync("/JellyfinEnhanced/cache-key");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(response.Headers.CacheControl!.NoStore);
+        // The same value the injected script tag carries.
+        var key = await response.Content.ReadAsStringAsync();
+        Assert.Contains($"version=\"{key}\"", plugin.Plugin.BuildScriptTag(), StringComparison.Ordinal);
     }
 
     [Theory]

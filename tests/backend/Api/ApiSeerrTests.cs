@@ -719,6 +719,30 @@ public class ApiSeerrTests
         Assert.Equal("S02E05", Rows(await f.Controller.GetDownloadQueue(), "items")[0].GetProperty("subtitle").GetString());
     }
 
+    // A finished transfer the arr refuses to import, or one it flags as an error, is not "Completed".
+    [Fact]
+    public async Task DownloadsReportBlockedAndErroredImportsAsWarnings()
+    {
+        using var f = GuardedSeerr(out _);
+        f.Reply = _ => IntegrationTransport.Response("{\"records\":["
+            + "{\"id\":1,\"series\":{\"title\":\"A\",\"tvdbId\":1},\"episode\":{\"seasonNumber\":1,\"episodeNumber\":1},\"status\":\"completed\",\"trackedDownloadState\":\"importBlocked\",\"trackedDownloadStatus\":\"ok\",\"size\":100,\"sizeleft\":0},"
+            + "{\"id\":2,\"series\":{\"title\":\"B\",\"tvdbId\":2},\"episode\":{\"seasonNumber\":1,\"episodeNumber\":2},\"status\":\"completed\",\"trackedDownloadState\":\"importPending\",\"trackedDownloadStatus\":\"error\",\"size\":100,\"sizeleft\":0},"
+            + "{\"id\":3,\"series\":{\"title\":\"C\",\"tvdbId\":3},\"episode\":{\"seasonNumber\":1,\"episodeNumber\":3},\"status\":\"completed\",\"trackedDownloadState\":\"importPending\",\"trackedDownloadStatus\":\"ok\",\"size\":100,\"sizeleft\":0},"
+            + "{\"id\":4,\"series\":{\"title\":\"D\",\"tvdbId\":4},\"episode\":{\"seasonNumber\":1,\"episodeNumber\":4},\"status\":\"downloading\",\"trackedDownloadState\":\"downloading\",\"trackedDownloadStatus\":\"ok\",\"size\":100,\"sizeleft\":50},"
+            + "{\"id\":5,\"series\":{\"title\":\"E\",\"tvdbId\":5},\"episode\":{\"seasonNumber\":1,\"episodeNumber\":5},\"status\":\"completed\",\"trackedDownloadState\":\"failedPending\",\"trackedDownloadStatus\":\"error\",\"size\":100,\"sizeleft\":0}"
+            + "]}");
+        f.SetUser(f.UserId, admin: true);
+        var items = Rows(await f.Controller.GetDownloadQueue(), "items");
+        var byTitle = new Dictionary<string, string?>();
+        for (var i = 0; i < items.GetArrayLength() && i < 16; i++)
+            byTitle[items[i].GetProperty("title").GetString()!] = items[i].GetProperty("status").GetString();
+        Assert.Equal("warning", byTitle["A"]);
+        Assert.Equal("warning", byTitle["B"]);
+        Assert.Equal("importing", byTitle["C"]);
+        Assert.Equal("downloading", byTitle["D"]);
+        Assert.Equal("failed", byTitle["E"]);
+    }
+
     [Fact]
     public async Task HistoryHidesGuardedEpisodeTitlesAndLeavesOtherRowsWhole()
     {
@@ -1020,6 +1044,24 @@ public class ApiSeerrTests
         var rows = Rows(await f.Controller.GetRequests(), "requests").EnumerateArray().ToList();
         Assert.Equal(own, rows.Single(r => r.GetProperty("id").GetInt32() == 5).GetProperty("canRemove").GetBoolean());
         Assert.Equal(others, rows.Single(r => r.GetProperty("id").GetInt32() == 6).GetProperty("canRemove").GetBoolean());
+    }
+
+    // Seerr keeps the 4K copy's state and library item apart from the HD copy's.
+    [Theory]
+    [InlineData(true, "\"status\":1,\"status4k\":5,\"jellyfinMediaId4k\":\"uhd\"", "Available", "uhd")]
+    [InlineData(true, "\"status\":5,\"status4k\":1,\"jellyfinMediaId\":\"hd\"", "Completed", null)]
+    [InlineData(false, "\"status\":1,\"status4k\":5,\"jellyfinMediaId4k\":\"uhd\"", "Completed", null)]
+    [InlineData(false, "\"status\":5,\"status4k\":1,\"jellyfinMediaId\":\"hd\"", "Available", "hd")]
+    public async Task RequestRowsReadTheStateOfTheRequestedQuality(bool is4k, string media, string status, string? item)
+    {
+        using var f = GuardedSeerr(out _);
+        var requests = "{\"pageInfo\":{\"results\":1},\"results\":[{\"id\":5,\"type\":\"movie\",\"status\":5,\"is4k\":"
+            + (is4k ? "true" : "false") + ",\"media\":{\"tmdbId\":603," + media + "},\"requestedBy\":{\"id\":27}}]}";
+        f.Reply = request => IntegrationTransport.Response(request.RequestUri!.AbsolutePath == "/api/v1/request" ? requests : TmdbBody);
+        f.SetUser(f.UserId, admin: true);
+        var row = Rows(await f.Controller.GetRequests(), "requests")[0];
+        Assert.Equal(status, row.GetProperty("mediaStatus").GetString());
+        Assert.Equal(item, row.GetProperty("jellyfinMediaId").GetString());
     }
 
     // The orphan answers are cached process-wide for 5 minutes, so each test asks about its own titles.

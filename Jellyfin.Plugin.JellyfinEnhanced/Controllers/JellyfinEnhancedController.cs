@@ -938,8 +938,28 @@ namespace Jellyfin.Plugin.JellyfinEnhanced.Controllers
             lock (_seerrStatusCacheLock) { _seerrStatusCache = null; }
             // Arr instance URLs/keys may have just changed too — drop the merged
             // queue/history caches rather than waiting out their TTL.
-            lock (_arrQueueCacheLock) { _arrQueueCache = null; }
-            lock (_arrHistoryCacheLock) { _arrHistoryCache = null; }
+            InvalidateArrQueueCache();
+            InvalidateArrHistoryCache();
+        }
+
+        internal static void InvalidateArrQueueCache()
+        {
+            lock (_arrQueueCacheLock)
+            {
+                _arrQueueGeneration++;
+                _arrQueueCache = null;
+            }
+        }
+
+        // The generation stops a history read already waiting on the arrs from
+        // storing what it read after this cleared the cache.
+        internal static void InvalidateArrHistoryCache()
+        {
+            lock (_arrHistoryCacheLock)
+            {
+                _arrHistoryGeneration++;
+                _arrHistoryCache = null;
+            }
         }
 
         /// <summary>
@@ -4206,17 +4226,29 @@ namespace Jellyfin.Plugin.JellyfinEnhanced.Controllers
         [HttpGet("Configuration/jeAdmin.js")]
         public ActionResult GetAdminScript() => ServeConcatenated("jeAdmin.js", ".js", "application/javascript");
 
+        /// <summary>
+        /// The configuration page's own script: every Configuration/page/*.js in name order, inside one function so the
+        /// files share a scope and add nothing to the window.
+        /// </summary>
+        [HttpGet("Configuration/page.js")]
+        public ActionResult GetAdminPageScript() => ServeEmbedded(AdminResources("page.", ".js"), "application/javascript", "(() => {\n", "})();\n");
+
+        private const string AdminResourcePrefix = "Jellyfin.Plugin.JellyfinEnhanced.Configuration.";
+
+        private static IEnumerable<string> AdminResources(string folder, string ext)
+            => Assembly.GetExecutingAssembly().GetManifestResourceNames()
+                .Where(n => n.StartsWith(AdminResourcePrefix + folder, StringComparison.Ordinal) && n.EndsWith(ext, StringComparison.Ordinal))
+                .OrderBy(n => n, StringComparer.Ordinal);
+
         // Engine file first, then every embedded Configuration/admin/*<ext> file (sorted), so adding a tab's sections or
         // styles never needs a route or csproj change.
         private ActionResult ServeConcatenated(string engineFile, string ext, string contentType)
+            => ServeEmbedded(new[] { AdminResourcePrefix + engineFile }.Concat(AdminResources("admin.", ext)), contentType);
+
+        private ActionResult ServeEmbedded(IEnumerable<string> names, string contentType, string before = "", string after = "")
         {
-            const string prefix = "Jellyfin.Plugin.JellyfinEnhanced.Configuration.";
             var asm = Assembly.GetExecutingAssembly();
-            var names = new[] { prefix + engineFile }
-                .Concat(asm.GetManifestResourceNames()
-                    .Where(n => n.StartsWith(prefix + "admin.", StringComparison.Ordinal) && n.EndsWith(ext, StringComparison.Ordinal))
-                    .OrderBy(n => n, StringComparer.Ordinal));
-            var sb = new System.Text.StringBuilder();
+            var sb = new System.Text.StringBuilder(before);
             foreach (var name in names)
             {
                 using var stream = asm.GetManifestResourceStream(name);
@@ -4225,6 +4257,7 @@ namespace Jellyfin.Plugin.JellyfinEnhanced.Controllers
                 sb.Append(reader.ReadToEnd()).Append('\n');
             }
 
+            sb.Append(after);
             var devMode = JellyfinEnhanced.Instance?.Configuration?.DevMode == true;
             Response.Headers["Cache-Control"] = devMode ? "no-store" : "public, max-age=31536000, immutable";
             return Content(sb.ToString(), contentType);
@@ -4236,6 +4269,17 @@ namespace Jellyfin.Plugin.JellyfinEnhanced.Controllers
         // so attackers do not need this endpoint to fingerprint a vulnerable version.
         [HttpGet("version")]
         public ActionResult GetVersion() => Content(JellyfinEnhanced.Instance?.Version.ToString() ?? "unknown");
+
+        /// <summary>
+        /// The ?v= value for assets served as immutable: the same key the injected script tag carries, read live so
+        /// that a tab opened before an update can still ask for the new files. Anonymous like the tag itself.
+        /// </summary>
+        [HttpGet("cache-key")]
+        public ActionResult GetCacheKey()
+        {
+            Response.Headers["Cache-Control"] = "no-store";
+            return Content(JellyfinEnhanced.Instance?.ScriptCacheKey ?? "unknown");
+        }
 
         [HttpGet("private-config")]
         [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
@@ -4356,6 +4400,7 @@ namespace Jellyfin.Plugin.JellyfinEnhanced.Controllers
         /// </summary>
         private object BuildPublicConfig(PluginConfiguration config)
         {
+            var (arrProgressActive, arrArrivalActive) = Services.ArrSearch.ArrProgressConfiguration.Gates(config);
             // Expose whether TMDB is configured as a boolean so all users
             // (including non-admin) can use TMDB-dependent features like
             // Reviews and Elsewhere without leaking the actual API key.
@@ -4675,6 +4720,12 @@ namespace Jellyfin.Plugin.JellyfinEnhanced.Controllers
                 config.ArrLinksEnabled,
                 config.ShowArrLinksAsText,
                 config.ArrLinksShowStatusSingle,
+
+                // Arr Search Settings
+                config.ArrSearchEnabled,
+                config.ArrSearchManageEnabled,
+                ArrProgressActive = arrProgressActive,
+                ArrArrivalActive = arrArrivalActive,
 
                 // Arr Tags Sync Settings
                 config.ArrTagsSyncEnabled,
@@ -10099,6 +10150,30 @@ namespace Jellyfin.Plugin.JellyfinEnhanced.Controllers
         }
 
         /// <summary>
+        /// Saves a few settings on top of the configuration the server holds now: the configuration page saves each
+        /// change as it is made. Like <c>admin/configuration</c> (same lock, conflict check and side effects), but any
+        /// setting the page owns (<see cref="PluginConfigurationPatch.PageFields"/>) is accepted. Admin only.
+        /// </summary>
+        /// <param name="request">The changed fields and, per field, the value read before the edit.</param>
+        /// <returns>200 with the stored values, 400 for a refused field or value, 409 with the conflicts.</returns>
+        [HttpPost("admin/settings")]
+        [Authorize]
+        [RequestSizeLimit(PluginConfigurationPatch.MaxRequestBytes)]
+        [Produces("application/json")]
+        public IActionResult PatchSettings([FromBody] ConfigurationPatchRequest? request)
+        {
+            if (!IsAdminUser()) return Forbid();
+            var plugin = JellyfinEnhanced.Instance;
+            if (plugin == null) return StatusCode(503);
+            if (request?.Changes == null || request.Changes.Count == 0) return BadRequest(new { error = "No changes." });
+
+            var result = PluginConfigurationPatch.Apply(plugin, request.Changes, request.Expected, PluginConfigurationPatch.PageFields);
+            if (result.Error != null) return BadRequest(new { error = result.Error });
+            if (result.Conflicts.Count > 0) return Conflict(new { conflicts = result.Conflicts });
+            return Ok(new { values = result.Values });
+        }
+
+        /// <summary>
         /// The server-wide Media Tags settings as a portable document (<see cref="MediaTagsPortable.ExportAdmin"/>):
         /// every field the Media Tags tab writes except signals and secrets (API keys and the custom rule key are
         /// never part of it). Admin only.
@@ -12838,8 +12913,10 @@ namespace Jellyfin.Plugin.JellyfinEnhanced.Controllers
         // user-specific is ever stored in these caches.
         private static (List<object> Items, List<object> Errors, DateTime CachedAt)? _arrQueueCache;
         private static readonly object _arrQueueCacheLock = new();
+        private static long _arrQueueGeneration;
         private static (List<dynamic> Items, DateTime CachedAt)? _arrHistoryCache;
         private static readonly object _arrHistoryCacheLock = new();
+        private static long _arrHistoryGeneration;
 
         private static TimeSpan GetArrPollCacheTtl(PluginConfiguration config)
         {
@@ -12878,6 +12955,11 @@ namespace Jellyfin.Plugin.JellyfinEnhanced.Controllers
         [Authorize]
         public async Task<IActionResult> GetDownloadQueue()
         {
+            // Configuration saves replace the configuration before invalidating this cache.
+            long generation;
+            lock (_arrQueueCacheLock)
+                generation = _arrQueueGeneration;
+
             var config = JellyfinEnhanced.Instance?.Configuration;
             if (config == null)
                 return StatusCode(500, "Plugin configuration not available");
@@ -12908,8 +12990,17 @@ namespace Jellyfin.Plugin.JellyfinEnhanced.Controllers
                 var sonarrTasks = sonarrInstances.Select(i => FetchSonarrQueue(i, ct)).ToList();
                 var radarrTasks = radarrInstances.Select(i => FetchRadarrQueue(i, ct)).ToList();
 
-                var sonarrResults = await Task.WhenAll(sonarrTasks);
-                var radarrResults = await Task.WhenAll(radarrTasks);
+                (List<object> Items, string? Error)[] sonarrResults;
+                (List<object> Items, string? Error)[] radarrResults;
+                try
+                {
+                    sonarrResults = await Task.WhenAll(sonarrTasks);
+                    radarrResults = await Task.WhenAll(radarrTasks);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    return StatusCode(499); // browser went away; nothing was cached
+                }
 
                 rawItems = new List<object>();
                 errors = new List<object>();
@@ -12936,7 +13027,8 @@ namespace Jellyfin.Plugin.JellyfinEnhanced.Controllers
 
                 lock (_arrQueueCacheLock)
                 {
-                    _arrQueueCache = (rawItems, errors, DateTime.UtcNow);
+                    if (generation == _arrQueueGeneration)
+                        _arrQueueCache = (rawItems, errors, DateTime.UtcNow);
                 }
             }
 
@@ -13141,18 +13233,20 @@ namespace Jellyfin.Plugin.JellyfinEnhanced.Controllers
         /// </summary>
         private static string ResolveQueueStatus(string? status, string? trackedDownloadState, string? trackedDownloadStatus)
         {
-            if (string.Equals(trackedDownloadStatus, "warning", StringComparison.OrdinalIgnoreCase))
+            // An explicit failure wins: Sonarr/Radarr mark a failed download "error" + failedPending/failed.
+            var state = trackedDownloadState?.ToLowerInvariant();
+            if (state is "failedpending" or "failed")
+                return "failed";
+
+            // "error" (Sonarr v4 / Radarr v5) and an import the arr has blocked both need the admin's attention;
+            // left to the raw status they show as "Completed" although nothing was imported.
+            if (string.Equals(trackedDownloadStatus, "warning", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(trackedDownloadStatus, "error", StringComparison.OrdinalIgnoreCase)
+                || state == "importblocked")
                 return "warning";
 
-            switch (trackedDownloadState?.ToLowerInvariant())
-            {
-                case "importpending":
-                case "importing":
-                    return "importing";
-                case "failedpending":
-                case "failed":
-                    return "failed";
-            }
+            if (state is "importpending" or "importing")
+                return "importing";
 
             return status ?? "Unknown";
         }
@@ -13167,6 +13261,11 @@ namespace Jellyfin.Plugin.JellyfinEnhanced.Controllers
         {
             take = Math.Clamp(take, 1, 50);
             skip = Math.Max(0, skip);
+
+            // Configuration saves replace the configuration before invalidating this cache.
+            long generation;
+            lock (_arrHistoryCacheLock)
+                generation = _arrHistoryGeneration;
 
             var config = JellyfinEnhanced.Instance?.Configuration;
             if (config == null)
@@ -13199,8 +13298,17 @@ namespace Jellyfin.Plugin.JellyfinEnhanced.Controllers
                 var sonarrTasks = sonarrInstances.Select(i => FetchSonarrHistory(i, ct)).ToList();
                 var radarrTasks = radarrInstances.Select(i => FetchRadarrHistory(i, ct)).ToList();
 
-                var sonarrResults = await Task.WhenAll(sonarrTasks);
-                var radarrResults = await Task.WhenAll(radarrTasks);
+                (List<dynamic> Items, string? Error)[] sonarrResults;
+                (List<dynamic> Items, string? Error)[] radarrResults;
+                try
+                {
+                    sonarrResults = await Task.WhenAll(sonarrTasks);
+                    radarrResults = await Task.WhenAll(radarrTasks);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    return StatusCode(499); // browser went away; nothing was cached
+                }
 
                 var merged = new List<dynamic>();
                 foreach (var result in sonarrResults) merged.AddRange(result.Items);
@@ -13213,7 +13321,8 @@ namespace Jellyfin.Plugin.JellyfinEnhanced.Controllers
 
                 lock (_arrHistoryCacheLock)
                 {
-                    _arrHistoryCache = (rawItems, DateTime.UtcNow);
+                    if (generation == _arrHistoryGeneration)
+                        _arrHistoryCache = (rawItems, DateTime.UtcNow);
                 }
             }
 
@@ -13556,9 +13665,12 @@ namespace Jellyfin.Plugin.JellyfinEnhanced.Controllers
                         var requestedBy = req["requestedBy"] as JObject;
 
                         int? reqStatus = req["status"]?.Value<int>();
-                        int? mediaStatusVal = media?["status"]?.Value<int>();
-                        bool hasActiveDownload = (media?["downloadStatus"] as JArray)?.Count > 0
-                            || (media?["downloadStatus4k"] as JArray)?.Count > 0;
+                        // Seerr tracks the 4K copy in its own media fields; the plain ones describe the HD copy only,
+                        // so a finished 4K request read from them has no availability and no library item.
+                        var is4k = req["is4k"]?.Value<bool?>() ?? false;
+                        int? mediaStatusVal = media?[is4k ? "status4k" : "status"]?.Value<int>();
+                        string? libraryItemId = media?[is4k ? "jellyfinMediaId4k" : "jellyfinMediaId"]?.Value<string>();
+                        bool hasActiveDownload = (media?[is4k ? "downloadStatus4k" : "downloadStatus"] as JArray)?.Count > 0;
                         string mediaStatus = GetMediaStatus(reqStatus, mediaStatusVal, hasActiveDownload);
 
                         string? type = req["type"]?.Value<string>();
@@ -13651,6 +13763,17 @@ namespace Jellyfin.Plugin.JellyfinEnhanced.Controllers
                                 : createdAtToken.ToString();
                         }
 
+                        // Approving an old request restarts the wait for Radarr/Sonarr, so the grace period
+                        // counts from the later of createdAt and updatedAt (Seerr bumps updatedAt on approval).
+                        string? updatedAtStr = null;
+                        var updatedAtToken = req["updatedAt"];
+                        if (updatedAtToken != null)
+                        {
+                            updatedAtStr = updatedAtToken.Type == Newtonsoft.Json.Linq.JTokenType.Date
+                                ? updatedAtToken.Value<DateTime>().ToString("o")
+                                : updatedAtToken.ToString();
+                        }
+
                         var tvdbId = media?["tvdbId"]?.Value<int?>();
                         if (type == "tv" && tvdbId is int sonarrId && sonarrNextAiring.TryGetValue(sonarrId, out var airsAt))
                         {
@@ -13658,7 +13781,7 @@ namespace Jellyfin.Plugin.JellyfinEnhanced.Controllers
                         }
 
                         var isOrphaned = !keysOnly
-                            && IsOrphanedRequest(mediaStatus, createdAtStr)
+                            && IsOrphanedRequest(mediaStatus, createdAtStr, updatedAtStr)
                             && await IsMissingFromArrAsync(type, tmdbId, tvdbId, (type == "tv" ? sonarrScope : radarrScope).Value, requestAborted);
 
                         // Worked out before the dates go, as the Coming Soon filter reads it.
@@ -13702,7 +13825,7 @@ namespace Jellyfin.Plugin.JellyfinEnhanced.Controllers
                             requestedBy = displayName ?? username ?? "Unknown",
                             requestedByAvatar = avatarUrl,
                             createdAt = createdAtStr,
-                            jellyfinMediaId = media?["jellyfinMediaId"]?.Value<string>(),
+                            jellyfinMediaId = libraryItemId,
                             digitalReleaseDate = digitalReleaseDate,
                             theatricalReleaseDate = theatricalReleaseDate,
                             initialAirDate = initialAirDate,
@@ -13944,12 +14067,17 @@ namespace Jellyfin.Plugin.JellyfinEnhanced.Controllers
             return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(joined)), 0, 8);
         }
 
-        // Approved, not yet available, and older than the grace period (10 min) for Radarr to pick it up.
-        private static bool IsOrphanedRequest(string? mediaStatus, string? createdAt)
+        // Approved, not yet available, and past the grace period (10 min) for Radarr to pick it up. The
+        // period counts from the later of createdAt and updatedAt, so a just-approved old request is not
+        // looked up (and a "missing" answer cached) before Seerr has sent it on.
+        private static bool IsOrphanedRequest(string? mediaStatus, string? createdAt, string? updatedAt)
         {
             if (mediaStatus != "Approved" && mediaStatus != "Processing") return false;
-            return DateTimeOffset.TryParse(createdAt, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var created)
-                && created < DateTimeOffset.UtcNow.AddMinutes(-10);
+            var style = System.Globalization.DateTimeStyles.None;
+            var culture = System.Globalization.CultureInfo.InvariantCulture;
+            if (!DateTimeOffset.TryParse(createdAt, culture, style, out var since)) return false;
+            if (DateTimeOffset.TryParse(updatedAt, culture, style, out var updated) && updated > since) since = updated;
+            return since < DateTimeOffset.UtcNow.AddMinutes(-10);
         }
 
         // Coming soon: approved or processing with a future release date. Processing lists the rest.
@@ -13966,7 +14094,9 @@ namespace Jellyfin.Plugin.JellyfinEnhanced.Controllers
             }
 
             if (normalized != "processing" && normalized != "approved") return false;
-            return IsFuture(digitalReleaseDate, today) || IsFuture(theatricalReleaseDate, today);
+            if (IsFuture(digitalReleaseDate, today) || IsFuture(theatricalReleaseDate, today)) return true;
+            // In cinemas already but no digital date yet: still coming soon until the digital release.
+            return string.IsNullOrEmpty(digitalReleaseDate) && !string.IsNullOrEmpty(theatricalReleaseDate);
         }
 
         /// <summary>
