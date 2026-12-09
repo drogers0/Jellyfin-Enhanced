@@ -3,7 +3,7 @@
  * JEAdmin.define({ key: spec }). A <div data-je-section="key"> placeholder in configPage.html is replaced by the rendered
  * fieldset. Markup keeps the ids and class names the legacy page code keys on (.checkboxContainer, .inputContainer,
  * .je-setting-description[data-desc-for], fieldset/.sectionTitle), so search, NEW badges and the overview keep working.
- * A field here owns its load and save: delete the matching lines from configPage.html when adding one.
+ * A field here owns its load and save: delete the matching lines from page/*.js when adding one.
  *
  * Section: { title, icon?, items: [item] }          (`fields` is accepted as an alias of `items`)
  * Item is one of:
@@ -15,7 +15,7 @@
  *            type 'select'                          options: [[value, label]]
  *            toConfig(uiValue, config) / fromConfig(configValue, config) override the default conversion
  *            perUser: users hold a personal copy (see ResetAllUsersSettings); shows a badge and an apply-to-all banner
- *            showIf: 'otherToggleId' | { id, equals }  hides this field while the condition is false
+ *            showIf: 'otherToggleId' | { id, equals } | { anyOf: [toggleIds] }  hides this field while the condition is false
  *   { type: 'note', html, tone?: 'info'|'warn' }     inline banner (trusted static markup)
  *   { type: 'html', html }                           raw markup, e.g. legacy widgets whose handlers bind by id
  *   { type: 'button', id, label, hint?, variant?: 'primary'|'danger' }   action button; handlers bind by id as before
@@ -34,7 +34,8 @@
     // A section with mirrorOf renders a linked copy of another section: same fields under suffixed ids, kept in step with the
     // originals (which keep the load/save), so a card can appear in a second tab without duplicate ids.
     const MIRROR = '--mirror';
-    const mirrorCond = (c) => (typeof c === 'string' ? c + MIRROR : Object.assign({}, c, { id: c.id + MIRROR }));
+    const mirrorCond = (c) => (typeof c === 'string' ? c + MIRROR
+        : c.anyOf ? Object.assign({}, c, { anyOf: c.anyOf.map((id) => id + MIRROR) }) : Object.assign({}, c, { id: c.id + MIRROR }));
     const mirrorItems = (src) => {
         const walk = (items) => items.map((i) => {
             const c = Object.assign({}, i);
@@ -156,12 +157,16 @@
             const on = !el ? true : (w.dataset.jeaEquals !== undefined ? el.value === w.dataset.jeaEquals : (el.type === 'checkbox' ? el.checked : !!el.value));
             w.classList.toggle('jea-dep-hidden', !on || !!(el && el.closest('.jea-dep-hidden')));
         });
+        // One controller's condition. A controller that is itself hidden counts as off, so a field depending on it hides with it.
+        const condOn = (cond) => {
+            const el = document.getElementById(cond.id);
+            return !el ? true : (cond.equals !== undefined ? el.value === String(cond.equals) : (el.type === 'checkbox' ? el.checked : !!el.value)) && !el.closest('.jea-dep-hidden');
+        };
         all().forEach((f) => {
             if (!f.showIf) return;
             const cond = typeof f.showIf === 'string' ? { id: f.showIf } : f.showIf;
-            const el = document.getElementById(cond.id);
-            // A controller that is itself hidden counts as off, so a field depending on it hides with it.
-            const on = !el ? true : (cond.equals !== undefined ? el.value === String(cond.equals) : (el.type === 'checkbox' ? el.checked : !!el.value)) && !el.closest('.jea-dep-hidden');
+            // anyOf: shown while any of these toggles is on (and shown).
+            const on = cond.anyOf ? cond.anyOf.some((id) => condOn({ id })) : condOn(cond);
             const ctl = document.getElementById(f.id);
             const row = ctl && ctl.closest('.jea-row');
             if (row) row.classList.toggle('jea-dep-hidden', !on);
@@ -303,9 +308,11 @@
         toggle.innerHTML = '<i class="material-icons" aria-hidden="true">menu</i><span class="jea-nav-current"></span>';
         const main = document.createElement('div');
         main.className = 'jea-main';
-        const ver = (document.querySelector('script[plugin="Jellyfin Enhanced"]') || {}).getAttribute && document.querySelector('script[plugin="Jellyfin Enhanced"]').getAttribute('version');
+        // The page's cache key is the running build's; the script tag may be from before an update.
+        const tag = document.querySelector('script[plugin="Jellyfin Enhanced"]');
+        const ver = window.jeCssVersion || (tag && tag.getAttribute('version'));
         const title = header.querySelector('h2.sectionTitle');
-        if (ver && title && !title.querySelector('.jea-ver')) {
+        if (ver && ver.includes('.') && title && !title.querySelector('.jea-ver')) {
             const chip = document.createElement('span');
             chip.className = 'jea-ver';
             chip.textContent = 'v' + ver.split('-')[0];
@@ -365,7 +372,7 @@
         };
         backdrop.addEventListener('click', () => setOpen(false));
         head.querySelector('.jea-drawer-close').addEventListener('click', () => setOpen(false));
-        document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && nav.classList.contains('jea-open')) setOpen(false); });
+        onDocument('keydown', (e) => { if (e.key === 'Escape' && nav.classList.contains('jea-open')) setOpen(false); });
         // Leaving the phone layout (rotate, resize) must not leave the page locked.
         window.addEventListener('resize', () => { if (window.innerWidth > 900 && nav.classList.contains('jea-open')) setOpen(false); });
 
@@ -562,7 +569,20 @@
         form.querySelectorAll('.jellyfin-tab-content.active').forEach((t) => layoutTab(t, true));
     }
 
+    // A listener on document outlives its copy of the settings page, and jellyfin-web may hold several copies. It acts
+    // only while the copy that added it is the live one, so one click is never handled once per visit.
+    function onDocument(type, listener) {
+        const copy = document.getElementById('JellyfinEnhancedPage');
+        document.addEventListener(type, (e) => { if (!copy || (copy.isConnected && !copy.jeParked)) listener(e); });
+    }
+
     window.JEAdmin = {
+        onDocument,
+        // The label of the field that edits a configuration property.
+        labelOf: (prop) => (all().find((f) => f.label && propOf(f) === prop) || {}).label,
+        // The id of that field's control, and the title of a card.
+        idOf: (prop) => (all().find((f) => f.id && propOf(f) === prop) || {}).id,
+        sectionTitle,
         sections,
         mountShell,
         alert: alertBox,
@@ -589,7 +609,7 @@
             });
             while (pendingInits.length) pendingInits.shift()(document);
             if (opts && opts.shell === false) return;
-            document.addEventListener('click', (e) => {
+            onDocument('click', (e) => {
                 const c = e.target.closest && e.target.closest('.jea-pos-cell');
                 if (!c) return;
                 const sel = document.getElementById(c.parentElement.dataset.for);

@@ -14,8 +14,8 @@
 
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
-        <AssemblyVersion>12.18.0.0</AssemblyVersion>
-        <FileVersion>12.18.0.0</FileVersion>
+        <AssemblyVersion>12.19.0.0</AssemblyVersion>
+        <FileVersion>12.19.0.0</FileVersion>
         <RootNamespace>Jellyfin.Plugin.JellyfinEnhanced</RootNamespace>
         <AssemblyName>Jellyfin.Plugin.JellyfinEnhanced</AssemblyName>
     </PropertyGroup>
@@ -112,6 +112,8 @@
     <EmbeddedResource Include="Configuration\jeAdmin.css"/>
     <None Remove="Configuration\jeAdmin.js"/>
     <EmbeddedResource Include="Configuration\jeAdmin.js"/>
+    <None Remove="Configuration\page\*.js"/>
+    <EmbeddedResource Include="Configuration\page\*.js"/>
     <None Remove="Configuration\admin\*.js"/>
     <EmbeddedResource Include="Configuration\admin\*.js"/>
     <None Remove="Configuration\admin\*.css"/>

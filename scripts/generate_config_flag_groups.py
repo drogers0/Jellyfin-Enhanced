@@ -55,6 +55,8 @@ MEDIA_TAGS_TAB_ICON = {"type": "material", "value": "sell"}
 # correspond to any PluginConfiguration property, so they're skipped rather
 # than polluting the map with entries nothing will ever look up.
 SKIP_FIELDSET_ID_PREFIX = "overview-"
+# A linked copy of a field (jeAdmin.js) carries the original's id plus this suffix and holds no property of its own.
+MIRROR_ID_SUFFIX = "--mirror"
 
 # Mirrors CdnAssetService.cs's SourceMap, but only the prefixes actually used
 # by a tab icon's data-je-cdn today (just "selfhst", for Seerr). Add an entry
@@ -100,7 +102,7 @@ ID_TO_PROPERTY_OVERRIDES = {
 
 # A handful of PluginConfiguration properties are computed client-side from
 # MULTIPLE controls (e.g. MaintenanceModeAction from two checkboxes; see
-# configPage.html's save handler) rather than read straight off one
+# the save handler in Configuration/page/40-save.js) rather than read straight off one
 # <input>/<select> with a matching id, so the id->property discovery above
 # can never find them -- there's no single id to find. Manually pointed at
 # the fieldset/tab their controls actually live in; only used to fill a gap
@@ -227,7 +229,7 @@ class ConfigPageParser(HTMLParser):
             self._legend_skip_depth += 1
             return
 
-        if tag in INPUT_TAGS and "id" in attr_dict:
+        if tag in INPUT_TAGS and "id" in attr_dict and not attr_dict["id"].endswith(MIRROR_ID_SUFFIX):
             self._current_ids.append(attr_dict["id"])
 
     def handle_startendtag(self, tag, attrs):
@@ -258,7 +260,7 @@ class ConfigPageParser(HTMLParser):
         if tag == "label" and self._label_stack:
             frame = self._label_stack.pop()
             target_id = frame["for_id"] or frame["found_input_id"]
-            if target_id:
+            if target_id and not target_id.endswith(MIRROR_ID_SUFFIX):
                 text = re.sub(r"\s+", " ", "".join(frame["text_parts"])).strip()
                 # First label wins: the membership test must use the same
                 # PascalCase key the store uses, or (for the camelCase id

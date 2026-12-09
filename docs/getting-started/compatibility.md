@@ -125,7 +125,7 @@ Connect only the services your chosen features need. The table shows where to se
 
 1. Open the admin page and enter credentials and instance settings in the relevant tab.
 2. Use addresses reachable from the Jellyfin server for API calls. Set browser-facing URL mappings separately.
-3. Click **Save Settings** and refresh your client.
+3. Click **Apply** and refresh your client.
 
 !!! tip "Addresses inside containers"
 
@@ -139,13 +139,14 @@ Connect only the services your chosen features need. The table shows where to se
 | Requests page | **Enable Requests Page**; Seerr for requests/issues, enabled Sonarr/Radarr instances with API keys for downloads/history | [**Pages → Requests Page**](../open-in-jellyfin.md?tab=pages&card=requests-page), **Seerr**, and **\*arr**; [*arr settings](../arr/arr-settings.md) |
 | Calendar | **Enable Calendar Page** and at least one configured source: enabled Sonarr/Radarr instance with API key, or Shoko URL and API key | [**Pages → Calendar Page**](../open-in-jellyfin.md?tab=pages&card=calendar-page) and [**\*arr → Sonarr / Radarr / Shoko**](../open-in-jellyfin.md?tab=arr&card=sonarr); [*arr features](../arr/arr-features.md) |
 | Sonarr/Radarr item links and tag synchronization | Enabled instances with **URL** and **API Key**. Item links also need a Jellyfin administrator account and **Enable \*arr Links on Detail Pages**. Sync needs **Enable Tags Sync** and its scheduled task. | [**\*arr → Sonarr / Radarr**](../open-in-jellyfin.md?tab=arr&card=sonarr), **\*arr UI Links**, and **Tags Sync** |
+| Sonarr/Radarr Search and Manage in the item menu | A Jellyfin administrator account, **Enable Search in the item menu** (and **Enable Manage (monitor and add)** for Manage), and an enabled, uniquely named instance with **URL** and **API Key** that answers without an HTTP redirect | [**\*arr → Search & Manage**](../open-in-jellyfin.md?tab=arr&card=search-manage); [*arr features](../arr/arr-features.md#search-and-manage) |
 | Bazarr link | A Jellyfin administrator account, one **Bazarr URL**, and **Enable \*arr Links on Detail Pages**; optional **Bazarr URL Mappings**. No API key is needed. | [**\*arr → Bazarr**](../open-in-jellyfin.md?tab=arr&card=bazarr); [*arr settings](../arr/arr-settings.md) |
 | Shoko anime Calendar entries | **Shoko URL**, **Shoko API Key**, and selected episode types; Sonarr/Radarr aren't required | [**\*arr → Shoko**](../open-in-jellyfin.md?tab=arr&card=shoko) |
 | Recommendations page | **Enable Recommendations Page**, enabled/configured Seerr, and a linked user; studio-produced TV discovery also needs a TMDB key | [**Pages → Seerr Recommendations Page**](../open-in-jellyfin.md?tab=pages&card=seerr-recommendations-page) and **Seerr**; [Seerr features](../seerr/seerr-features.md) |
 | Elsewhere streaming providers and TMDB reviews | **TMDB API Key**, the relevant switches, and appropriate TMDB item IDs | [**Elsewhere & Reviews**](../open-in-jellyfin.md?tab=elsewhere&card=tmdb); [Elsewhere & Reviews Settings](../elsewhere/elsewhere-settings.md) |
 | MDBList ratings and rating synchronization | **MDBList API Key** and the relevant display/fetch/sync switches; fetching depends on the account's available allowance | [**Display → MDBList Ratings**](../open-in-jellyfin.md?tab=display&card=mdblist-ratings); [MDBList settings](../other/other-settings.md#mdblist-ratings) |
 | Standalone Letterboxd links | **Enable Letterboxd Links**; movies need an IMDb ID. No Letterboxd account/API key is configured in JE | [**Extras → External Links**](../open-in-jellyfin.md?tab=extras&card=external-links); [Other settings](../other/other-settings.md) |
-| Ordinary poster rating tags | Stored Jellyfin community or critic ratings; no JE TMDB/MDBList key merely to display those values | [**Display → Media Tags**](../open-in-jellyfin.md?tab=display&card=media-tags) or personal **Media Tags**; [Tags & badges](../enhanced/tags.md) |
+| Ordinary poster rating tags | Stored Jellyfin community or critic ratings; no JE TMDB/MDBList key merely to display those values | [**Media Tags**](../open-in-jellyfin.md?jeSection=media-tags) or personal **Media Tags**; [Tags & badges](../enhanced/tags.md) |
 
 ??? note "Service and network details"
 

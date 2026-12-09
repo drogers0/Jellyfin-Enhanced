@@ -113,22 +113,6 @@ JEAdmin.define({
                 + '</div>' }]
         },
 
-        // Media Tags settings (quality, genre, language, rating and the other tag groups, layout, rules, colours, the tag
-        // cache and native poster tags) live on the Media Tags tab (#media-tags, outside this page's form, saved one field
-        // at a time). This card has no fields, so this page's load, Save and apply-to-users never read or write any of
-        // them; its links open that tab in place (configPage.html handles links to this page itself).
-        'media-tags': {
-            title: 'Media Tags', icon: 'sell', id: 'mediaTagsCard',
-            items: [{ type: 'custom', html: '<div class="je-media-tags-card"><div class="je-media-tags-card-text">'
-                + '<div class="fieldDescription">Poster tags (quality, genre, language, rating, age rating, status, people), their default layout, rules and colours, the tag cache and Native Poster Tags have their own tab, Media Tags, which saves each change as you make it.</div>'
-                + '<dl class="je-media-tags-card-facts" id="jeMediaTagsCardFacts" aria-live="polite"></dl></div>'
-                + '<a class="jea-btn jea-btn-primary je-media-tags-open" href="#/configurationpage?name=Jellyfin%20Enhanced&amp;jeSection=media-tags"><i class="material-icons" aria-hidden="true">sell</i><span>Open Media Tags</span></a>'
-                + '<div class="je-media-tags-card-links">'
-                + [['layout', 'Layout defaults'], ['groups', 'Groups'], ['rules', 'Rules'], ['colours', 'Colours and text'], ['badges', 'Status badges'], ['server', 'Tag cache &amp; native posters']]
-                    .map(([section, label]) => '<a class="je-media-tags-card-link" href="#/configurationpage?name=Jellyfin%20Enhanced&amp;jeSection=media-tags&amp;tab=' + section + '">' + label + '</a>').join('')
-                + '</div></div>' }]
-        },
-
         'spoiler-guard': {
             title: 'Spoiler Guard', icon: 'blur_on',
             items: [
@@ -581,7 +565,7 @@ JEAdmin.define({
                 T('downloadsPagePollingEnabled', 'DownloadsPagePollingEnabled', 'Enable Auto-Refresh',
                     'Periodically refresh the Requests page so download progress updates without manual reload.', { default: true }),
                 { id: 'downloadsPollIntervalSeconds', prop: 'DownloadsPollIntervalSeconds', type: 'number', min: 30, max: 300, default: 30, label: 'Poll Interval (seconds)',
-                  desc: 'How often to refresh download status automatically. Minimum is 30 seconds and applies only when auto-refresh is enabled.',
+                  desc: 'How often the Requests page refreshes download status while auto-refresh is on. It also sets how often the download ring and import pickup (under Search &amp; Manage) check Sonarr/Radarr, with or without auto-refresh. Minimum is 30 seconds.',
                   showIf: 'downloadsPagePollingEnabled',
                   toConfig: (v) => { const n = Math.floor(Number(v)); return n >= 30 ? n : 30; } }
             ]
@@ -1121,6 +1105,24 @@ JEAdmin.define({
               desc: 'When off (default), a single matching Sonarr/Radarr instance renders as a plain icon/text.<br/>When on, it also shows the episode count (e.g. 22/41) and a colored left border indicating download status. Multi-instance dropdowns always show this detail.' }
         ]
     },
+    'arr-search': {
+        title: 'Search & Manage', icon: 'search',
+        items: [
+            { id: 'arrSearchEnabled', prop: 'ArrSearchEnabled', type: 'toggle', main: true, label: 'Enable Search in the item menu',
+              desc: 'Adds <strong>Search in Sonarr/Radarr</strong> and <strong>Interactive Search</strong> to the item menu for administrators. Automatic search works for movies, series, seasons and episodes. Interactive Search lets you pick a release for a movie, season or episode. Reload the web client after saving.' },
+            { id: 'arrSearchManageEnabled', prop: 'ArrSearchManageEnabled', type: 'toggle', label: 'Enable Manage (monitor and add)',
+              desc: 'Adds <strong>Manage in Sonarr/Radarr</strong> to the item menu. Administrators can change monitoring, add a movie or series, start a search and follow downloads.' },
+            { id: 'arrStatusArtworkProgressEnabled', prop: 'ArrStatusArtworkProgressEnabled', type: 'toggle', default: true, label: 'Show download progress on artwork',
+              desc: 'While a title is in a Sonarr/Radarr download queue, its poster on the details page and its library cards show a ring with the percentage (a spinning ring when the percentage is unknown, a full pulsing ring while it is being imported). A better copy of a title you already have shows the ring without darkening the artwork. Administrators only. Needs Search to be on and an enabled Sonarr or Radarr instance.' },
+            { id: 'arrArrivalEnabled', prop: 'ArrArrivalEnabled', type: 'toggle', default: true, label: 'Pick up Sonarr/Radarr imports right away and refresh open pages',
+              desc: 'When Sonarr or Radarr imports a file for a movie or series that is already in Jellyfin, Jellyfin adds it at once instead of waiting for a library scan, and an open details page refreshes itself (a season or series page once per visit). Never while you are playing, typing or have a dialog open. Brand-new movies and series are still left to the library scan. If Jellyfin sees your media under different folders than Sonarr/Radarr, add <strong>Path mappings</strong> on each instance above. The pickup runs on the server for everyone who can see the library, with or without an administrator signed in; only the download ring and the open-page refresh are administrator-only. Needs Search to be on and an enabled Sonarr or Radarr instance.' },
+            // A linked copy of the Requests card's Poll Interval (jeAdmin.js keeps the two in step; the original saves it), so
+            // the setting stays reachable while the ring or pickup uses it with that page or its auto-refresh off.
+            { id: 'downloadsPollIntervalSeconds--mirror', type: 'number', manual: true, min: 30, max: 300, label: 'Poll Interval (seconds)',
+              desc: 'How often the download ring and import pickup check Sonarr/Radarr (more often while a download is moving and a page shows its progress). The same setting as <strong>Poll Interval</strong> under Requests Page, which also sets how often that page auto-refreshes. Minimum is 30 seconds.',
+              showIf: { anyOf: ['arrStatusArtworkProgressEnabled', 'arrArrivalEnabled'] } }
+        ]
+    },
     'arr-tags': {
         title: 'Tags Sync', icon: 'label',
         items: [
@@ -1459,7 +1461,7 @@ JEAdmin.maintainerr = (function () {
         if (!button || button._wired) return;
         button._wired = true;
         // Maintainerr and Reclaimerr are one choice: switching either on switches the other off.
-        document.addEventListener('change', (e) => {
+        window.JEAdmin.onDocument('change', (e) => {
             const t = e.target;
             if (!t || !t.checked || (t.id !== 'LeavingSoonMaintainerrEnabled' && t.id !== 'ReclaimerrEnabled')) return;
             const other = el(t.id === 'ReclaimerrEnabled' ? 'LeavingSoonMaintainerrEnabled' : 'ReclaimerrEnabled');
@@ -1467,7 +1469,7 @@ JEAdmin.maintainerr = (function () {
         });
         button.addEventListener('click', () => load(true));
         // The server's answer changes while the page is open (schedule, other admins): look again when the tab is opened.
-        document.addEventListener('click', (e) => {
+        window.JEAdmin.onDocument('click', (e) => {
             const tab = e.target.closest && e.target.closest('.jellyfin-tab-button[data-tab="services"]');
             if (tab) setTimeout(() => load(false), 0);
         });
